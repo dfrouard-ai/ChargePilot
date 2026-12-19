@@ -219,30 +219,25 @@ async function geocode(query){
  return [Number(data[0].lat),Number(data[0].lon)];
 }
 async function overpass(query){
- const servers=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.nchc.org.tw/api/interpreter','https://overpass.private.coffee/api/interpreter'];
- const controllers=[];
+ // POST d'abord : les requêtes Overpass longues sont souvent refusées en GET
+ // ou tronquées par certains navigateurs/proxies mobiles.
+ const servers=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter','https://overpass.nchc.org.tw/api/interpreter'];
  const attempts=servers.map(async server=>{
-  const controller=new AbortController();controllers.push(controller);
-  const timer=setTimeout(()=>controller.abort(),22000);
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),35000);
   try{
-   const url=`${server}?data=${encodeURIComponent(query)}`;
-   let response;
-   try{response=await fetch(url,{method:'GET',headers:{'Accept':'application/json'},signal:controller.signal})}
-   catch(_){response=await fetch(server,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','Accept':'application/json'},body:'data='+encodeURIComponent(query),signal:controller.signal})}
-   if(!response.ok)throw Error('HTTP '+response.status);
+   const response=await fetch(server,{method:'POST',mode:'cors',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','Accept':'application/json'},body:new URLSearchParams({data:query}).toString(),signal:controller.signal});
+   if(!response.ok)throw Error('HTTP '+response.status+' sur '+new URL(server).hostname);
    const data=await response.json();
-   if(!Array.isArray(data.elements))throw Error('Réponse de bornes invalide');
+   if(!Array.isArray(data.elements))throw Error('Réponse Overpass invalide');
    return data;
   }finally{clearTimeout(timer)}
  });
- try{
-  const data=await Promise.any(attempts);
-  controllers.forEach(c=>c.abort());
-  return data;
- }catch(e){
+ try{return await Promise.any(attempts)}
+ catch(e){
   const reasons=e.errors||[];
-  const statuses=reasons.map(x=>x?.message||'serveur indisponible').slice(0,3).join(' · ');
-  throw Error(statuses||'Aucun serveur de bornes ne répond');
+  const statuses=reasons.map(x=>x?.message||'serveur indisponible').slice(0,4).join(' · ');
+  throw Error(statuses||'Aucun serveur Overpass ne répond');
  }
 }
 async function routeDistance(to){
@@ -349,11 +344,12 @@ async function searchAt(point,label){
  setStatus(`Recherche des bornes autour de ${label}…`);
  $('cards').innerHTML='<div class="empty">Recherche en cours auprès des sources cartographiques…</div>';
  const r=Number($('radius').value)*1000;
- const q=`[out:json][timeout:45];(nwr[amenity=charging_station](around:${r},${center[0]},${center[1]}););out center tags;`;
+ // Cherche les stations classiques et les points de charge parfois balisés autrement.
+ const q=`[out:json][timeout:60];(nwr[amenity=charging_station](around:${r},${center[0]},${center[1]});nwr[man_made=charge_point](around:${r},${center[0]},${center[1]}););out center tags;`;
  try{
   const data=await overpass(q);
   stations=data.elements.map(normalizeElement).filter(Boolean);
-  setStatus(`${stations.length} borne(s) référencée(s) trouvée(s) autour de ${label}. Les tarifs sont indiqués séparément selon leur niveau de fiabilité.`);
+  setStatus(stations.length?`${stations.length} borne(s) référencée(s) trouvée(s) autour de ${label}. Les tarifs sont indiqués séparément selon leur niveau de fiabilité.`:`La source a répondu, mais aucune borne n’est référencée dans ce rayon. Essaie 30 ou 50 km.`);
   render();
   // Calculate actual driving distances for up to 8 nearest stations; the map/list remain usable if routing fails.
   const nearest=[...stations].sort((a,b)=>distanceKm(...center,a.lat,a.lon)-distanceKm(...center,b.lat,b.lon)).slice(0,8);
